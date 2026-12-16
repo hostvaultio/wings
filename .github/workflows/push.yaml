@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - develop
+      - hostvault/v1.12.1
 
 jobs:
   build-and-test:
@@ -60,6 +61,25 @@ jobs:
           CGO_ENABLED: 1
         run: |
           go test -race $(go list ./...)
+
+      - name: Test project quotas on a disposable ext4 filesystem
+        if: ${{ matrix.goarch == 'amd64' && matrix.go == '1.25.5' }}
+        run: |
+          scratch="$(mktemp -d "${RUNNER_TEMP}/wings-project-quota.XXXXXX")"
+          mkdir "$scratch/mount"
+          cleanup() {
+            if mountpoint -q "$scratch/mount"; then
+              sudo umount "$scratch/mount"
+            fi
+            rm -f -- "$scratch/image" "$scratch/tests"
+            rmdir -- "$scratch/mount" "$scratch"
+          }
+          trap cleanup EXIT
+          go test -c -o "$scratch/tests" ./internal/projectquota
+          truncate -s 128M "$scratch/image"
+          mkfs.ext4 -q -O quota,project "$scratch/image"
+          sudo mount -o loop,prjquota "$scratch/image" "$scratch/mount"
+          sudo env WINGS_TEST_EXT4_QUOTA_MOUNT="$scratch/mount" "$scratch/tests" -test.run '^TestExt4EnforcesProjectQuotas$' -test.v
 
       - name: Upload Release Artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
