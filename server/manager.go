@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 	"github.com/pterodactyl/wings/config"
 	"github.com/pterodactyl/wings/environment"
 	"github.com/pterodactyl/wings/environment/docker"
+	"github.com/pterodactyl/wings/internal/projectquota"
 	"github.com/pterodactyl/wings/remote"
 	"github.com/pterodactyl/wings/server/filesystem"
 )
@@ -26,6 +28,7 @@ type Manager struct {
 	mu      sync.RWMutex
 	client  remote.Client
 	servers []*Server
+	volumes *projectquota.Volumes
 }
 
 // NewManager returns a new server manager instance. This will boot up all the
@@ -33,7 +36,32 @@ type Manager struct {
 // manager.
 func NewManager(ctx context.Context, client remote.Client) (*Manager, error) {
 	m := NewEmptyManager(client)
+	cfg := config.Get()
+	if cfg.System.ProjectQuotaInodeLimit > 0 {
+		if cfg.Docker.UsernsMode != "" {
+			return nil, errors.New("project quotas require the default Docker user namespace mode")
+		}
+		sys := cfg.System
+		uid, gid := sys.ServerDataOwner()
+		if sys.User.Rootless.Enabled || sys.User.Uid <= 0 || sys.User.Gid <= 0 ||
+			sys.ProjectQuotaUIDOffset == 0 || sys.ProjectQuotaGIDOffset == 0 ||
+			uid >= math.MaxUint32 || gid >= math.MaxUint32 {
+			return nil, errors.New("project quotas require non-root game IDs and positive Docker UID and GID mapping offsets")
+		}
+		if err := environment.RequireDockerUserNamespaceRemapping(ctx); err != nil {
+			return nil, err
+		}
+
+		volumes, err := projectquota.OpenVolumes(cfg.System.Data, cfg.System.ProjectQuotaInodeLimit)
+		if err != nil {
+			return nil, errors.WrapIf(err, "manager: failed to initialize filesystem project quotas")
+		}
+		m.volumes = volumes
+	}
 	if err := m.init(ctx); err != nil {
+		if m.volumes != nil {
+			_ = m.volumes.Close()
+		}
 		return nil, err
 	}
 	return m, nil
@@ -196,7 +224,11 @@ func (m *Manager) InitServer(data remote.ServerConfigurationResponse) (*Server, 
 		return nil, errors.WithStackIf(err)
 	}
 
-	s.fs, err = filesystem.New(filepath.Join(config.Get().System.Data, s.ID()), s.DiskSpace(), s.Config().Egg.FileDenylist)
+	if m.volumes != nil {
+		s.fs, err = filesystem.NewWithProjectQuota(m.volumes, s.ID(), s.DiskSpace(), s.Config().Egg.FileDenylist)
+	} else {
+		s.fs, err = filesystem.New(filepath.Join(config.Get().System.Data, s.ID()), s.DiskSpace(), s.Config().Egg.FileDenylist)
+	}
 	if err != nil {
 		return nil, errors.WithStackIf(err)
 	}

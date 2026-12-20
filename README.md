@@ -34,6 +34,29 @@ I would like to extend my sincere thanks to the following sponsors for helping f
 * [Community Guides](https://pterodactyl.io/community/about.html)
 * Or, get additional help [via Discord](https://discord.gg/pterodactyl)
 
+## Ext4 project quotas
+
+The Hostvault fork can apply the Panel's per-server disk allowance as an ext4
+hard quota when it prepares a game volume. Each server also has a hard inode
+limit, which caps the number of files and directories it can create. Set
+`system.project_quota_inode_limit` to a positive integer to opt in. Leave it at
+zero to retain the default Wings behavior.
+
+The data directory must be a root-owned directory on ext4 with project quota
+enforcement active. Use a dedicated game-volume filesystem and keep its
+`.wings-project-quotas.sqlite` registry with it. The registry reserves project IDs
+before Wings first uses them and retains the assignments after server deletion.
+An existing nonempty directory without an assignment requires attended adoption.
+
+Run Wings with `CAP_SYS_ADMIN` to configure quotas and drop `CAP_SYS_RESOURCE`
+from its capability bounding set so host-side writes obey the limits. Docker
+must use user namespace remapping for game and installer containers. Set
+`system.project_quota_uid_offset` and `system.project_quota_gid_offset` to the host
+IDs that Docker maps to container root. Wings adds those offsets when setting
+ownership on the host. Verify the mapping and test provisioning on an empty
+development node before rollout. Existing containers need to be recreated for
+the remapped environment. Custom server mounts must be read-only in this mode.
+
 ## Reporting Issues
 
 Please use the [pterodactyl/panel](https://github.com/pterodactyl/panel) repository to report any issues or make

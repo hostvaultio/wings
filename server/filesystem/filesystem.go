@@ -18,11 +18,13 @@ import (
 	ignore "github.com/sabhiram/go-gitignore"
 
 	"github.com/pterodactyl/wings/config"
+	"github.com/pterodactyl/wings/internal/projectquota"
 	"github.com/pterodactyl/wings/internal/ufs"
 )
 
 type Filesystem struct {
-	unixFS *ufs.Quota
+	unixFS       *ufs.Quota
+	projectQuota *projectquota.Volumes
 
 	mu                sync.RWMutex
 	lastLookupTime    *usageLookupTime
@@ -38,6 +40,20 @@ func New(root string, size int64, denylist []string) (*Filesystem, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
+	return newFilesystem(root, size, denylist, nil)
+}
+
+// NewWithProjectQuota prepares the disk limit before giving callers a writable
+// filesystem or a directory to mount into a container.
+func NewWithProjectQuota(volumes *projectquota.Volumes, serverID string, size int64, denylist []string) (*Filesystem, error) {
+	root, err := prepareProjectDirectory(volumes, serverID, size)
+	if err != nil {
+		return nil, err
+	}
+	return newFilesystem(root, size, denylist, volumes)
+}
+
+func newFilesystem(root string, size int64, denylist []string, volumes *projectquota.Volumes) (*Filesystem, error) {
 	unixFS, err := ufs.NewUnixFS(root, config.UseOpenat2())
 	if err != nil {
 		return nil, err
@@ -45,12 +61,52 @@ func New(root string, size int64, denylist []string) (*Filesystem, error) {
 	quota := ufs.NewQuota(unixFS, size)
 
 	return &Filesystem{
-		unixFS: quota,
+		unixFS:       quota,
+		projectQuota: volumes,
 
 		diskCheckInterval: time.Duration(config.Get().System.DiskCheckInterval),
 		lastLookupTime:    &usageLookupTime{},
 		denylist:          ignore.CompileIgnoreLines(denylist...),
 	}, nil
+}
+
+func prepareProjectDirectory(volumes *projectquota.Volumes, serverID string, limit int64) (string, error) {
+	dir, err := volumes.Prepare(serverID, limit)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+
+	// Only expose the prepared directory to the game user after quota
+	// enforcement and inheritance were verified.
+	uid, gid := config.Get().System.ServerDataOwner()
+	if err := dir.Chown(uid, gid); err != nil {
+		return "", fmt.Errorf("set project quota directory ownership: %w", err)
+	}
+	return dir.Name(), nil
+}
+
+// EnsureDataDirectoryExists prepares the quota again if a managed directory
+// was removed, and preserves the default behavior for other instances.
+func (fs *Filesystem) EnsureDataDirectoryExists() error {
+	if fs.projectQuota != nil {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		_, err := prepareProjectDirectory(fs.projectQuota, filepath.Base(fs.Path()), fs.MaxDisk())
+		return err
+	}
+	if _, err := os.Lstat(fs.Path()); err != nil {
+		if !os.IsNotExist(err) {
+			return errors.WrapIf(err, "failed to stat server root directory")
+		}
+		if err := os.MkdirAll(fs.Path(), 0o700); err != nil {
+			return errors.WithStack(err)
+		}
+		if err := fs.Chown("/"); err != nil {
+			log.WithFields(log.Fields{"root": fs.Path(), "error": err}).Warn("failed to chown server data directory")
+		}
+	}
+	return nil
 }
 
 // Path returns the root path for the Filesystem instance.
@@ -205,8 +261,7 @@ func (fs *Filesystem) chownFile(name string) error {
 		return nil
 	}
 
-	uid := config.Get().System.User.Uid
-	gid := config.Get().System.User.Gid
+	uid, gid := config.Get().System.ServerDataOwner()
 	return fs.unixFS.Lchown(name, uid, gid)
 }
 
@@ -219,8 +274,7 @@ func (fs *Filesystem) Chown(p string) error {
 		return nil
 	}
 
-	uid := config.Get().System.User.Uid
-	gid := config.Get().System.User.Gid
+	uid, gid := config.Get().System.ServerDataOwner()
 
 	dirfd, name, closeFd, err := fs.unixFS.SafePath(p)
 	defer closeFd()
@@ -353,7 +407,8 @@ func (fs *Filesystem) Copy(p string) error {
 	fs.unixFS.Add(n)
 
 	if !fs.isTest {
-		if err := fs.unixFS.Lchownat(dirfd, newName, config.Get().System.User.Uid, config.Get().System.User.Gid); err != nil {
+		uid, gid := config.Get().System.ServerDataOwner()
+		if err := fs.unixFS.Lchownat(dirfd, newName, uid, gid); err != nil {
 			return err
 		}
 	}
@@ -364,6 +419,21 @@ func (fs *Filesystem) Copy(p string) error {
 // TruncateRootDirectory removes _all_ files and directories from a server's
 // data directory and resets the used disk space to zero.
 func (fs *Filesystem) TruncateRootDirectory() error {
+	if fs.projectQuota != nil {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		if _, err := prepareProjectDirectory(fs.projectQuota, filepath.Base(fs.Path()), fs.MaxDisk()); err != nil {
+			return err
+		}
+
+		// Keep the root inode and quota inheritance in place throughout a
+		// truncate-and-restore. Concurrent file writes stay charged.
+		err := fs.unixFS.UnixFS.RemoveContents("/")
+		fs.unixFS.SetUsage(-1)
+		fs.lastLookupTime.Set(time.Time{})
+		return err
+	}
+
 	if err := os.RemoveAll(fs.Path()); err != nil {
 		return err
 	}

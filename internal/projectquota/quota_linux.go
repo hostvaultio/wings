@@ -84,19 +84,8 @@ func apply(fd uintptr, project uint32, hardBytes, hardInodes uint64) error {
 		return errors.New("project quota requires a directory")
 	}
 
-	var fs unix.Statfs_t
-	if err := unix.Fstatfs(int(fd), &fs); err != nil {
-		return fmt.Errorf("stat quota filesystem: %w", err)
-	}
-	if fs.Type != extFilesystemMagic {
-		return errors.New("project quota requires an ext4 filesystem")
-	}
-	state := quotaState{version: 1}
-	if err := quotactl(fd, getQuotaState, 0, unsafe.Pointer(&state)); err != nil {
-		return fmt.Errorf("read filesystem quota state: %w", err)
-	}
-	if state.flags&projectEnforcement == 0 {
-		return errors.New("project quota enforcement is disabled on this filesystem")
+	if err := verifyEnforcement(fd); err != nil {
+		return err
 	}
 
 	var attr fsxattr
@@ -128,6 +117,25 @@ func apply(fd uintptr, project uint32, hardBytes, hardInodes uint64) error {
 	if attr.project != project || attr.flags&projectInherit == 0 {
 		return errors.New("directory project assignment did not persist")
 	}
+	return nil
+}
+
+func verifyEnforcement(fd uintptr) error {
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(fd), &fs); err != nil {
+		return fmt.Errorf("stat quota filesystem: %w", err)
+	}
+	if fs.Type != extFilesystemMagic {
+		return errors.New("project quota requires an ext4 filesystem")
+	}
+	state := quotaState{version: 1}
+	if err := quotactl(fd, getQuotaState, 0, unsafe.Pointer(&state)); err != nil {
+		return fmt.Errorf("read filesystem quota state: %w", err)
+	}
+	if state.flags&projectEnforcement == 0 {
+		return errors.New("project quota enforcement is disabled on this filesystem")
+	}
+
 	return nil
 }
 

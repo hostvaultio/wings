@@ -148,6 +148,10 @@ func (s *Server) RestoreBackup(b backup.BackupInterface, reader io.ReadCloser) (
 		}
 	}
 
+	if err := s.EnsureDataDirectoryExists(); err != nil {
+		return errors.WrapIf(err, "server/backup: prepare server data directory")
+	}
+
 	// Attempt to restore the backup to the server by running through each entry
 	// in the file one at a time and writing them to the disk.
 	s.Log().Debug("starting file writing process for backup restoration")

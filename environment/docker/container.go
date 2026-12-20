@@ -132,6 +132,19 @@ func (e *Environment) InSituUpdate() error {
 	return nil
 }
 
+const projectQuotaContainerLabel = "io.hostvault.wings.project-quota"
+
+func verifyExistingQuotaContainer(c container.InspectResponse) error {
+	if config.Get().System.ProjectQuotaInodeLimit == 0 {
+		return nil
+	}
+	if c.Config == nil || c.HostConfig == nil || c.Config.Labels[projectQuotaContainerLabel] != "true" ||
+		c.HostConfig.UsernsMode != "" || c.HostConfig.Privileged {
+		return errors.New("existing server container must be recreated for project quota support")
+	}
+	return nil
+}
+
 // Create creates a new container for the server using all the data that is
 // currently available for it. If the container already exists it will be
 // returned.
@@ -141,8 +154,8 @@ func (e *Environment) Create() error {
 	// If the container already exists don't hit the user with an error, just return
 	// the current information about it which is what we would do when creating the
 	// container anyways.
-	if _, err := e.ContainerInspect(ctx); err == nil {
-		return nil
+	if inspected, err := e.ContainerInspect(ctx); err == nil {
+		return verifyExistingQuotaContainer(inspected)
 	} else if !client.IsErrNotFound(err) {
 		return errors.WrapIf(err, "environment/docker: failed to inspect container")
 	}
@@ -256,7 +269,17 @@ func (e *Environment) Create() error {
 			"fowner", "fsetid", "net_bind_service", "sys_chroot", "setfcap",
 		},
 		NetworkMode: networkMode,
-		UsernsMode:  container.UsernsMode(cfg.Docker.UsernsMode),
+		UsernsMode:  container.UsernsMode(cfg.ContainerUsernsMode()),
+	}
+
+	if cfg.System.ProjectQuotaInodeLimit > 0 {
+		if err := environment.RequireDockerUserNamespaceRemapping(ctx); err != nil {
+			return err
+		}
+		conf.Labels[projectQuotaContainerLabel] = "true"
+		hostConf.CapDrop = append(hostConf.CapDrop, "sys_resource")
+	} else {
+		delete(conf.Labels, projectQuotaContainerLabel)
 	}
 
 	if _, err := e.client.ContainerCreate(ctx, conf, hostConf, nil, nil, e.Id); err != nil {

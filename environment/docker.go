@@ -2,6 +2,7 @@ package environment
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -27,6 +28,24 @@ func Docker() (*client.Client, error) {
 		_client, err = client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	})
 	return _client, errors.Wrap(err, "environment/docker: could not create client")
+}
+
+// RequireDockerUserNamespaceRemapping checks the Docker daemon that will
+// create the container. Quota-managed writers must run in a user namespace
+// that cannot change project IDs or inheritance.
+func RequireDockerUserNamespaceRemapping(ctx context.Context) error {
+	cli, err := Docker()
+	if err != nil {
+		return err
+	}
+	info, err := cli.Info(ctx)
+	if err != nil {
+		return errors.WrapIf(err, "verify Docker user namespace remapping for project quotas")
+	}
+	if !slices.Contains(info.SecurityOptions, "name=userns") {
+		return errors.New("project quotas require Docker user namespace remapping")
+	}
+	return nil
 }
 
 // ConfigureDocker configures the required network for the docker environment.

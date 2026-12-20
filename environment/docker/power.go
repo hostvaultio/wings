@@ -74,6 +74,9 @@ func (e *Environment) Start(ctx context.Context) error {
 			return errors.WrapIf(err, "environment/docker: failed to inspect container")
 		}
 	} else {
+		if err := verifyExistingQuotaContainer(c); err != nil {
+			return err
+		}
 		// If the server is running update our internal state and continue on with the attach.
 		if c.State.Running {
 			e.SetState(environment.ProcessRunningState)
