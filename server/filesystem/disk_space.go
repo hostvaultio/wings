@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"golang.org/x/sys/unix"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -45,8 +46,16 @@ func (fs *Filesystem) MaxDisk() int64 {
 }
 
 // SetDiskLimit sets the disk space limit for this Filesystem instance.
-func (fs *Filesystem) SetDiskLimit(i int64) {
+func (fs *Filesystem) SetDiskLimit(i int64) error {
+	if fs.projectQuota != nil {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		if _, err := prepareProjectDirectory(fs.projectQuota, filepath.Base(fs.Path()), i); err != nil {
+			return err
+		}
+	}
 	fs.unixFS.SetLimit(i)
+	return nil
 }
 
 // The same concept as HasSpaceAvailable however this will return an error if there is

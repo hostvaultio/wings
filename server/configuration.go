@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"sync"
 
 	"github.com/pterodactyl/wings/environment"
@@ -71,7 +72,15 @@ func (s *Server) Config() *Configuration {
 func (s *Server) DiskSpace() int64 {
 	s.cfg.mu.RLock()
 	defer s.cfg.mu.RUnlock()
-	return s.cfg.Build.DiskSpace * 1024.0 * 1024.0
+	return diskSpaceBytes(s.cfg.Build.DiskSpace)
+}
+
+func diskSpaceBytes(mebibytes int64) int64 {
+	const bytesPerMiB = 1024 * 1024
+	if mebibytes > math.MaxInt64/bytesPerMiB || mebibytes < math.MinInt64/bytesPerMiB {
+		return -1
+	}
+	return mebibytes * bytesPerMiB
 }
 
 func (s *Server) MemoryLimit() int64 {

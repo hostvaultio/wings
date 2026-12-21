@@ -132,6 +132,16 @@ type SystemConfiguration struct {
 	// Directory where the server data is stored at.
 	Data string `default:"/var/lib/pterodactyl/volumes" json:"-" yaml:"data"`
 
+	// A positive value enables verified ext4 project quotas for server volumes
+	// and sets the hard inode limit of each server. Leave this zero for the
+	// legacy storage behavior.
+	ProjectQuotaInodeLimit uint64 `json:"-" yaml:"project_quota_inode_limit,omitempty"`
+
+	// Bind-mount ownership follows Docker's contiguous subordinate UID/GID
+	// mapping. These are the host IDs corresponding to container root.
+	ProjectQuotaUIDOffset uint32 `json:"-" yaml:"project_quota_uid_offset,omitempty"`
+	ProjectQuotaGIDOffset uint32 `json:"-" yaml:"project_quota_gid_offset,omitempty"`
+
 	// Directory where server archives for transferring will be stored.
 	ArchiveDirectory string `default:"/var/lib/pterodactyl/archives" json:"-" yaml:"archive_directory"`
 
@@ -373,6 +383,14 @@ type Configuration struct {
 
 	// IgnorePanelConfigUpdates causes confiuration updates that are sent by the panel to be ignored.
 	IgnorePanelConfigUpdates bool `json:"ignore_panel_config_updates" yaml:"ignore_panel_config_updates"`
+}
+
+// ServerDataOwner returns the host identity owning files under a server root.
+func (c SystemConfiguration) ServerDataOwner() (uid, gid int) {
+	if c.ProjectQuotaInodeLimit > 0 {
+		return c.User.Uid + int(c.ProjectQuotaUIDOffset), c.User.Gid + int(c.ProjectQuotaGIDOffset)
+	}
+	return c.User.Uid, c.User.Gid
 }
 
 // NewAtPath creates a new struct and set the path where it should be stored.

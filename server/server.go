@@ -192,15 +192,10 @@ func (s *Server) Sync() error {
 		return errors.WithStackIf(err)
 	}
 
-	if err := s.SyncWithConfiguration(cfg); err != nil {
-		return errors.WithStackIf(err)
+	syncErr := s.SyncWithConfiguration(cfg)
+	if syncErr == nil || s.IsSuspended() {
+		s.SyncWithEnvironment()
 	}
-
-	// Update the disk space limits for the server whenever the configuration for
-	// it changes.
-	s.fs.SetDiskLimit(s.DiskSpace())
-
-	s.SyncWithEnvironment()
 
 	// If the server is suspended immediately disconnect all open websocket connections
 	// and any connected SFTP clients. We don't need to worry about revoking any JWTs
@@ -212,18 +207,17 @@ func (s *Server) Sync() error {
 		s.Sftp().CancelAll()
 	}
 
-	return nil
+	return errors.WithStackIf(syncErr)
 }
 
 // SyncWithConfiguration accepts a configuration object for a server and will
-// sync all of the values with the existing server state. This only replaces the
-// existing configuration and process configuration for the server. The
-// underlying environment will not be affected. This is because this function
-// can be called from scoped where the server may not be fully initialized,
-// therefore other things like the filesystem and environment may not exist yet.
+// sync all of the values with the existing server state. If the filesystem
+// already exists, its disk limit is updated before publishing the new settings.
+// Updating the Docker environment is the responsibility of the caller.
 func (s *Server) SyncWithConfiguration(cfg remote.ServerConfigurationResponse) error {
+	sys := config.Get().System
 	c := Configuration{
-		CrashDetectionEnabled: config.Get().System.CrashDetection.CrashDetectionEnabled,
+		CrashDetectionEnabled: sys.CrashDetection.CrashDetectionEnabled,
 	}
 	if err := json.Unmarshal(cfg.Settings, &c); err != nil {
 		return errors.WithStackIf(err)
@@ -231,6 +225,26 @@ func (s *Server) SyncWithConfiguration(cfg remote.ServerConfigurationResponse) e
 
 	s.cfg.mu.Lock()
 	defer s.cfg.mu.Unlock()
+
+	if sys.ProjectQuotaInodeLimit > 0 {
+		// Suspension must take effect even when the new storage settings cannot
+		// be applied. Retain the previous configuration in that case.
+		if c.Suspended {
+			s.cfg.Suspended = true
+		}
+		for _, m := range c.Mounts {
+			if !m.ReadOnly {
+				return errors.New("project quotas require custom server mounts to be read-only")
+			}
+		}
+	}
+
+	// Keep the previous server configuration if a kernel quota update fails.
+	if s.fs != nil {
+		if err := s.fs.SetDiskLimit(diskSpaceBytes(c.Build.DiskSpace)); err != nil {
+			return errors.WrapIf(err, "apply server disk limit")
+		}
+	}
 
 	// Lock the new configuration. Since we have the deferred Unlock above we need
 	// to make sure that the NEW configuration object is already locked since that
@@ -296,20 +310,7 @@ func (s *Server) Filesystem() *filesystem.Filesystem {
 // EnsureDataDirectoryExists ensures that the data directory for the server
 // instance exists.
 func (s *Server) EnsureDataDirectoryExists() error {
-	if _, err := os.Lstat(s.fs.Path()); err != nil {
-		if os.IsNotExist(err) {
-			s.Log().Debug("server: creating root directory and setting permissions")
-			if err := os.MkdirAll(s.fs.Path(), 0o700); err != nil {
-				return errors.WithStack(err)
-			}
-			if err := s.fs.Chown("/"); err != nil {
-				s.Log().WithField("error", err).Warn("server: failed to chown server data directory")
-			}
-		} else {
-			return errors.WrapIf(err, "server: failed to stat server root directory")
-		}
-	}
-	return nil
+	return s.fs.EnsureDataDirectoryExists()
 }
 
 // OnStateChange sets the state of the server internally. This function handles crash detection as

@@ -436,7 +436,7 @@ func (ip *InstallationProcess) Execute() (string, error) {
 		DNS:         cfg.Docker.Network.Dns,
 		LogConfig:   cfg.Docker.ContainerLogConfig(),
 		NetworkMode: container.NetworkMode(cfg.Docker.Network.Mode),
-		UsernsMode:  container.UsernsMode(cfg.Docker.UsernsMode),
+		UsernsMode:  container.UsernsMode(cfg.ContainerUsernsMode()),
 	}
 
 	// Ensure the root directory for the server exists properly before attempting
@@ -445,6 +445,14 @@ func (ip *InstallationProcess) Execute() (string, error) {
 	// triggers a reinstall before trying to start the server.
 	if err := ip.Server.EnsureDataDirectoryExists(); err != nil {
 		return "", err
+	}
+
+	if cfg.System.ProjectQuotaInodeLimit > 0 {
+		if err := environment.RequireDockerUserNamespaceRemapping(ctx); err != nil {
+			return "", err
+		}
+		hostConf.CapDrop = []string{"sys_resource"}
+		hostConf.SecurityOpt = []string{"no-new-privileges"}
 	}
 
 	ip.Server.Log().WithField("install_script", ip.tempDir()+"/install.sh").Info("creating install container for server process")

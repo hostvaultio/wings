@@ -94,6 +94,15 @@ type DockerConfiguration struct {
 	} `json:"log_config" yaml:"log_config"`
 }
 
+// ContainerUsernsMode preserves the daemon's remapping whenever project
+// quotas are enabled, including after a configuration update from the Panel.
+func (c *Configuration) ContainerUsernsMode() string {
+	if c.System.ProjectQuotaInodeLimit > 0 {
+		return ""
+	}
+	return c.Docker.UsernsMode
+}
+
 func (c DockerConfiguration) ContainerLogConfig() container.LogConfig {
 	if c.LogConfig.Type == "" {
 		return container.LogConfig{}
