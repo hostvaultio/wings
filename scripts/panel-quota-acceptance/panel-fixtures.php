@@ -101,7 +101,7 @@ $config['docker'] = [
 $config['ignore_panel_config_updates'] = true;
 $file = static fn (string $name, array $data): int|false => file_put_contents(
     "$root/$name",
-    json_encode($data, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)
+    json_encode($data, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)
 );
 $file('wings.json', $config);
 $file('fixtures.json', [
