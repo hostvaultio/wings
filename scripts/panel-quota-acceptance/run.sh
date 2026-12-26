@@ -65,7 +65,7 @@ mkdir "$scratch/ext4"
 truncate -s 512M "$scratch/game-volumes.img"
 mkfs.ext4 -q -O quota,project "$scratch/game-volumes.img"
 sudo mount -o loop,prjquota "$scratch/game-volumes.img" "$scratch/ext4"
-sudo install -d -m 0700 "$scratch/ext4/volumes"
+sudo install -d -m 0700 "$scratch/ext4/volumes" "$scratch/wings-logs/install"
 ssh-keygen -q -t ed25519 -N '' -f "$scratch/id_ed25519"
 
 docker run -d --name "$mysql" --userns=host -p 127.0.0.1:43306:3306 \

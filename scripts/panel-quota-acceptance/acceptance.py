@@ -142,10 +142,17 @@ class Acceptance:
         require(cgroup_path.startswith("hostvault.slice/"), f"{name}: missing zero-swap parent")
         cgroup = Path("/sys/fs/cgroup") / cgroup_path
         expected = {"cpu.max": f"{cpu * 1000} 100000", "memory.max": str(ram * MIB),
-                    "memory.swap.max": "0", "pids.max": "512"}
+                    "pids.max": "512"}
         for filename, value in expected.items():
             observed = (cgroup / filename).read_text().strip()
             require(observed == value, f"{name}: {filename} was {observed}, expected {value}")
+        swap_limits = [
+            value.read_text().strip()
+            for parent in (cgroup, *cgroup.parents)
+            if (value := parent / "memory.swap.max").is_file()
+        ]
+        require("0" in swap_limits and (cgroup / "memory.swap.current").read_text().strip() == "0",
+                f"{name}: the container lacks an effective zero-swap limit")
         require(not container["HostConfig"].get("OomKillDisable"), f"{name}: OOM killer is disabled")
         self.execute(server, "printf 'game can write' > game-proof")
         print(f"PASS {name}: Panel install, game write, kernel quota and live cgroup limits")
@@ -202,8 +209,13 @@ class Acceptance:
         before = self.volume(server).stat().st_ino
         self.client(server, f"/backups/{backup}/restore", "POST", {"truncate": True})
         uploaded = self.volume(server) / "upload-proof"
-        wait_for("restored file contents",
-                 lambda: uploaded.exists() and uploaded.read_text() == "fixture payload\n")
+        def restored_contents():
+            try:
+                return uploaded.read_text() == "fixture payload\n"
+            except FileNotFoundError:
+                return False
+
+        wait_for("restored file contents", restored_contents)
         wait_for("Panel restore completion", lambda: self.installed(server))
         require(self.volume(server).stat().st_ino == before, "Restore replaced the quota-bearing directory")
         require(kernel_quota(self.volume(server)) == (project, 8 * MIB, 96),
@@ -226,7 +238,7 @@ class Acceptance:
                 return False
 
         wait_for("Wings API", wings_ready, seconds=45)
-        host_keys = run("ssh-keyscan", "-T", "5", "-p", "42022", "127.0.0.1").stdout
+        host_keys = run("ssh-keyscan", "-T", "5", "-t", "ed25519", "-p", "42022", "127.0.0.1").stdout
         require(host_keys.strip(), "Wings did not publish an SFTP host key")
         (self.root / "known_hosts").write_text(host_keys)
         checks = [
