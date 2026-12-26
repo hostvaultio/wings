@@ -68,10 +68,10 @@ $egg = Egg::factory()->create([
     'script_entry' => '/bin/sh',
     'script_container' => 'docker.io/library/alpine:3.23.3',
     'script_is_privileged' => false,
-    'script_install' => "set -eu\nprintf 'installed\\n' >> /mnt/server/install-proof\nchmod 666 /mnt/server/install-proof\n",
+    'script_install' => "set -eu\nif [ \"\$SERVER_PORT\" = 42569 ]; then exit 23; fi\nprintf 'installed\\n' >> /mnt/server/install-proof\nchmod 666 /mnt/server/install-proof\n",
 ]);
 $allocations = [];
-foreach (range(42565, 42568) as $port) {
+foreach (range(42565, 42569) as $port) {
     $allocations[] = Allocation::factory()->create([
         'node_id' => $node->id,
         'ip' => '127.0.0.1',

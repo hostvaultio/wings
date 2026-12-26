@@ -113,9 +113,9 @@ class Acceptance:
         wanted = signal == "start"
         wait_for(f"{server['name']} running={wanted}", lambda: self.inspect(server)["State"]["Running"] == wanted)
 
-    def create(self, tier, allocation):
+    def create_with_panel(self, tier, allocation):
         name, ram, cpu, disk = tier
-        server = self.request("application", "/servers", "POST", {
+        return self.request("application", "/servers", "POST", {
             "name": name,
             "user": self.config["owner_id"],
             "egg": self.config["egg"],
@@ -127,6 +127,10 @@ class Acceptance:
             "limits": {"memory": ram, "swap": 0, "disk": disk, "io": 500, "cpu": cpu},
             "allocation": {"default": allocation},
         })["attributes"]
+
+    def create(self, tier, allocation):
+        name, ram, cpu, disk = tier
+        server = self.create_with_panel(tier, allocation)
         wait_for(f"{name} installation", lambda: self.installed(server))
         install_proof = self.volume(server) / "install-proof"
         require(install_proof.exists() and install_proof.read_text() == "installed\n",
@@ -175,12 +179,12 @@ class Acceptance:
         wait_for("the temporary 8 MiB cap",
                  lambda: kernel_quota(self.volume(server)) == (project, 8 * MIB, 96))
         result = self.execute(server, "dd if=/dev/zero of=temporary-fill bs=1M count=12", check=False)
-        require(result.returncode != 0 and "Disk quota exceeded" in result.stderr,
+        require(result.returncode != 0 and "quota exceeded" in result.stderr.lower(),
                 f"Game did not reach the expected hard byte limit: {result.stderr.strip()}")
         self.execute(neighbor, "printf 'neighbor remains writable' > neighbor-proof")
         self.execute(server, "rm -f temporary-fill")
         result = self.execute(server, "mkdir inode-fixtures; for i in $(seq 1 120); do touch inode-fixtures/\"$i\" || exit 1; done", check=False)
-        require(result.returncode != 0 and "Disk quota exceeded" in result.stderr,
+        require(result.returncode != 0 and "quota exceeded" in result.stderr.lower(),
                 f"Game did not reach the expected hard inode limit: {result.stderr.strip()}")
         payload = self.root / "payload"
         payload.write_text("fixture payload\n")
@@ -223,9 +227,22 @@ class Acceptance:
         self.power(server, "start")
         self.execute(server, "printf 'writable after restore' > restored-game-proof")
         result = self.execute(server, "dd if=/dev/zero of=restore-fill bs=1M count=12", check=False)
-        require(result.returncode != 0 and "Disk quota exceeded" in result.stderr,
+        require(result.returncode != 0 and "quota exceeded" in result.stderr.lower(),
                 "Game could write past the restored hard byte limit")
         print("PASS Panel reinstall and truncate-and-restore, with quota and game writes verified afterward")
+
+    def rejected_installation(self, allocation):
+        server = self.create_with_panel(("Failing installer", 2048, 100, 8), allocation)
+
+        def failed():
+            status = self.application(server)["attributes"]["status"]
+            require(status is not None, "A nonzero installer exit was reported as successful")
+            return status == "install_failed"
+
+        wait_for("Panel install failure after exit 23", failed)
+        require(not (self.volume(server) / "install-proof").exists(),
+                "The deliberately failed installer ran past its exit")
+        print("PASS Panel reports a nonzero quota-managed installer exit as an installation failure")
 
     def run(self):
         def wings_ready():
@@ -243,13 +260,14 @@ class Acceptance:
         (self.root / "known_hosts").write_text(host_keys)
         checks = [
             self.create(tier, allocation)
-            for tier, allocation in zip(TIERS, self.config["allocations"], strict=True)
+            for tier, allocation in zip(TIERS, self.config["allocations"][:-1], strict=True)
         ]
         projects = {project for _, project in checks}
         require(len(projects) == len(TIERS), "Servers were not assigned distinct projects")
         locker, project = checks[0]
         self.bounded_pressure(locker, checks[1][0], project)
         self.reinstall_and_restore(locker, project)
+        self.rejected_installation(self.config["allocations"][-1])
         print("PASS full disposable Panel and Docker quota acceptance")
 
 
