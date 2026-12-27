@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"html/template"
 	"io"
 	"os"
@@ -194,18 +195,17 @@ func (ip *InstallationProcess) Run() error {
 	}
 
 	cID, err := ip.Execute()
-	if err != nil {
+	if cID == "" {
 		_ = ip.RemoveContainer()
 		return err
 	}
 
-	// If this step fails, log a warning but don't exit out of the process. This is completely
-	// internal to the daemon's functionality, and does not affect the status of the server itself.
-	if err := ip.AfterExecute(cID); err != nil {
-		ip.Server.Log().WithField("error", err).Warn("failed to complete after-execute step of installation process")
+	// Preserve the installer output on both success and a nonzero exit.
+	if logErr := ip.AfterExecute(cID); logErr != nil {
+		ip.Server.Log().WithField("error", logErr).Warn("failed to complete after-execute step of installation process")
 	}
 
-	return nil
+	return err
 }
 
 // Returns the location of the temporary data for the installation process.
@@ -228,6 +228,11 @@ func (ip *InstallationProcess) writeScriptToDisk() error {
 	defer f.Close()
 	if _, err := io.Copy(f, strings.NewReader(strings.ReplaceAll(ip.Script.Script, "\r\n", "\n"))); err != nil {
 		return err
+	}
+	if config.Get().System.ProjectQuotaInodeLimit > 0 {
+		// The enclosing directory stays private. These permissions apply
+		// when Docker mounts the single file inside the remapped namespace.
+		return f.Chmod(0o644)
 	}
 	return nil
 }
@@ -413,6 +418,18 @@ func (ip *InstallationProcess) Execute() (string, error) {
 	}
 
 	cfg := config.Get()
+	installMount := mount.Mount{
+		Target: "/mnt/install",
+		Source: ip.tempDir(),
+		Type:   mount.TypeBind,
+	}
+	if cfg.System.ProjectQuotaInodeLimit > 0 {
+		// Remapped root cannot traverse the host's private script directory.
+		// Bind the script by itself and keep the host copy read-only.
+		installMount.Target = "/mnt/install/install.sh"
+		installMount.Source = filepath.Join(ip.tempDir(), "install.sh")
+		installMount.ReadOnly = true
+	}
 	tmpfsSize := strconv.Itoa(int(cfg.Docker.TmpfsSize))
 	hostConf := &container.HostConfig{
 		Mounts: []mount.Mount{
@@ -422,12 +439,7 @@ func (ip *InstallationProcess) Execute() (string, error) {
 				Type:     mount.TypeBind,
 				ReadOnly: false,
 			},
-			{
-				Target:   "/mnt/install",
-				Source:   ip.tempDir(),
-				Type:     mount.TypeBind,
-				ReadOnly: false,
-			},
+			installMount,
 		},
 		Resources: ip.resourceLimits(),
 		Tmpfs: map[string]string{
@@ -496,7 +508,15 @@ func (ip *InstallationProcess) Execute() (string, error) {
 		} else {
 			return "", err
 		}
-	case <-sChan:
+	case status := <-sChan:
+		if cfg.System.ProjectQuotaInodeLimit > 0 {
+			if status.Error != nil {
+				return r.ID, fmt.Errorf("installer failed: %s", status.Error.Message)
+			}
+			if status.StatusCode != 0 {
+				return r.ID, fmt.Errorf("installer exited with status %d", status.StatusCode)
+			}
+		}
 	}
 
 	return r.ID, nil

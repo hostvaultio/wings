@@ -1,0 +1,66 @@
+name: Panel and Docker quota acceptance
+
+on:
+  pull_request:
+    branches: [hostvault/v1.12.1]
+    paths:
+      - '.github/workflows/panel-quota-acceptance.yml'
+      - 'scripts/panel-quota-acceptance/**'
+      - 'config/**'
+      - 'environment/**'
+      - 'internal/projectquota/**'
+      - 'server/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wings-panel-quotas-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - name: Check out Wings
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the Hostvault Panel
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          repository: hostvaultio/panel
+          ref: b4784da8bf919cc3c763b119b90cce5ddf27c92c
+          path: panel-fixture
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: "1.24.11"
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: "8.3"
+          extensions: bcmath, curl, gd, mbstring, pdo_mysql, pcntl, posix, xml, zip
+          tools: composer:v2
+          coverage: none
+
+      - name: Install locked Panel dependencies
+        working-directory: panel-fixture
+        run: |
+          sh scripts/check-php-runtime.sh 8.3
+          composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Build Wings and run the disposable acceptance suite
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          git rev-parse HEAD
+          git -C panel-fixture rev-parse HEAD
+          go build -trimpath -o "$RUNNER_TEMP/wings-quota-acceptance" .
+          bash scripts/panel-quota-acceptance/run.sh "$GITHUB_WORKSPACE/panel-fixture" "$RUNNER_TEMP/wings-quota-acceptance"
