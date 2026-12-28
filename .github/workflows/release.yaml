@@ -18,32 +18,30 @@ jobs:
         with:
           go-version: 1.24.11
 
-      - name: Build release binaries
+      - name: Build and verify release binaries
         env:
-          CGO_ENABLED: 0
-        run: |
-          GOARCH=amd64 go build -o dist/wings_linux_amd64 -v -trimpath -ldflags="-s -w -X github.com/pterodactyl/wings/system.Version=${{ github.ref_name }}" github.com/pterodactyl/wings
-          chmod 755 dist/wings_linux_amd64
-          GOARCH=arm64 go build -o dist/wings_linux_arm64 -v -trimpath -ldflags="-s -w -X github.com/pterodactyl/wings/system.Version=${{ github.ref_name }}" github.com/pterodactyl/wings
-          chmod 755 dist/wings_linux_arm64
+          VERSION: ${{ github.ref_name }}
+        run: bash scripts/build-release.sh "$VERSION" "$RUNNER_TEMP/release"
 
       - name: Create release branch
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          BRANCH=release/${{ env.VERSION }}
+          BRANCH="release/$VERSION"
           git config --local user.email "ci@pterodactyl.io"
           git config --local user.name "Pterodactyl CI"
-          git checkout -b $BRANCH
-          git push -u origin $BRANCH
+          git checkout -b "$BRANCH"
+          git push -u origin "$BRANCH"
           sed -i "s/var Version = \".*\"/var Version = \"${VERSION:1}\"/" system/const.go
           git add system/const.go
           git commit -m "ci(release): bump version"
           git push
 
-      - name: write changelog
+      - name: Write changelog
+        env:
+          VERSION: ${{ github.ref_name }}
         run: |
-          sed -n "/^## ${{ github.ref_name }}/,/^## /{/^## /b;p}" CHANGELOG.md > ./RELEASE_CHANGELOG
+          awk -v heading="## $VERSION" '/^## / { show = ($0 == heading); next } show' CHANGELOG.md > RELEASE_CHANGELOG
 
       - uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0
         env:
@@ -52,5 +50,8 @@ jobs:
           draft: true
           prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
           body_path: ./RELEASE_CHANGELOG
+          fail_on_unmatched_files: true
           files: |
-            dist/*
+            ${{ runner.temp }}/release/wings_linux_amd64
+            ${{ runner.temp }}/release/wings_linux_arm64
+            ${{ runner.temp }}/release/SHA256SUMS
