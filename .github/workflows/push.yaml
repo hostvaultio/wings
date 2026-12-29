@@ -37,6 +37,10 @@ jobs:
         run: |
           go mod download
 
+      - name: Verify reproducible release packaging
+        if: ${{ matrix.goarch == 'amd64' && matrix.go == '1.24.11' }}
+        run: bash scripts/test-release.sh
+
       - name: Build
         env:
           GOOS: ${{ matrix.goos }}
